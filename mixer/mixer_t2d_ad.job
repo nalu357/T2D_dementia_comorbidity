@@ -1,0 +1,102 @@
+#!/bin/bash
+#SBATCH -p cpu_p
+#SBATCH --qos=cpu_normal
+#SBATCH -J mixer_t2d_ad
+#SBATCH --output=logs/mixer_t2d_ad_rep%A_%a.log
+#SBATCH --error=logs/mixer_t2d_ad_rep%A_%a.err
+#SBATCH --cpus-per-task=20
+#SBATCH --mem=64G
+#SBATCH --time=24:00:00
+#SBATCH --array=1-20%5
+
+# Cross-trait MiXeR (Frei et al. 2019) for POI vs asthma.
+# Runs as a 20-task array: each task = one random SNP subset (rep) and performs
+# univariate (fit1/test1) for each trait plus bivariate (fit2/test2). The 20 reps
+# are averaged afterwards by mixer_poi_asthma_figures.sh.
+#
+# MiXeR is CPU-intensive: ~16 cores and >=32 GB RAM per task are recommended, and
+# each task can take many hours. Check `sinfo -p epid` for available cores/mem and
+# adjust --cpus-per-task / --mem / --time accordingly.
+
+set -euo pipefail
+
+# =====================================================================================
+# CONFIG  -- edit these paths for your environment
+# =====================================================================================
+output_dir="/lustre/groups/itg/teams/zeggini/projects/AD_T2D/mixer/AD"
+
+# MiXeR singularity container (download instructions in the notes I sent).
+MIXER_SIF="/lustre/groups/itg/teams/zeggini/projects/AD_T2D/mixer/mixer.sif"
+
+# comorment EUR reference folder (the directory that contains 1000G_EUR_Phase3_plink/...)
+REF="/lustre/groups/itg/teams/zeggini/projects/AD_T2D/mixer/comorment_mixer/reference/ldsc/1000G_EUR_Phase3_plink"
+
+# Reformatted (MiXeR-format) sumstats produced by prepare_mixer_sumstats.py.
+# Keep the @-free .sumstats.gz files here (these are whole-genome, not per-chr).
+POI_SUMSTATS="/lustre/groups/itg/teams/zeggini/projects/AD_T2D/mixer/T2D_b37.sumstats.gz"
+ASTHMA_SUMSTATS="/lustre/groups/itg/teams/zeggini/projects/AD_T2D/mixer/AD_b37.sumstats.gz"
+
+# Trait labels (used in output filenames)
+T1="T2D"
+T2="AD"
+# =====================================================================================
+
+mkdir -p "${output_dir}"
+cd "${output_dir}"
+
+# Load apptainer/singularity (module name may differ on epid; e.g. `module load apptainer`)
+# module load singularity
+
+REP=${SLURM_ARRAY_TASK_ID}
+
+# Bind the RFS project roots so the container can see data + reference on /rfs,
+# and mount the output dir as the container HOME.
+export SINGULARITY_BIND="/lustre/groups/itg/teams/zeggini/projects/AD_T2D/:/lustre/groups/itg/teams/zeggini/projects/AD_T2D/"
+export MIXER_PY="singularity exec --home ${output_dir}:/home ${MIXER_SIF} python /tools/mixer/precimed/mixer.py"
+
+# Reference files. The literal '@' is replaced by chromosome number BY MiXeR -- leave it as-is.
+BIM="${REF}/1000G.EUR.QC.@.bim"
+LD="${REF}/1000G.EUR.QC.@.run4.ld"          # if your reference uses run1.ld, change here
+EXTRACT="${REF}/1000G.EUR.QC.prune_maf0p05_rand2M_r2p8.rep${REP}.snps"
+
+# Common args for every step in this rep (one seed per rep).
+COMMON_ARGS="--ld-file ${LD} --bim-file ${BIM} --extract ${EXTRACT} --seed ${REP} --threads ${SLURM_CPUS_PER_TASK}"
+
+echo "=== rep ${REP} : univariate fit (${T1}) ==="
+${MIXER_PY} fit1 ${COMMON_ARGS} \
+  --trait1-file "${POI_SUMSTATS}" \
+  --out "${T1}.fit.rep${REP}"
+
+echo "=== rep ${REP} : univariate fit (${T2}) ==="
+${MIXER_PY} fit1 ${COMMON_ARGS} \
+  --trait1-file "${ASTHMA_SUMSTATS}" \
+  --out "${T2}.fit.rep${REP}"
+
+echo "=== rep ${REP} : bivariate fit (${T1} vs ${T2}) ==="
+${MIXER_PY} fit2 ${COMMON_ARGS} \
+  --trait1-file "${POI_SUMSTATS}" \
+  --trait2-file "${ASTHMA_SUMSTATS}" \
+  --trait1-params "${T1}.fit.rep${REP}.json" \
+  --trait2-params "${T2}.fit.rep${REP}.json" \
+  --out "${T1}_vs_${T2}.fit.rep${REP}"
+
+echo "=== rep ${REP} : univariate test (${T1}) ==="
+${MIXER_PY} test1 ${COMMON_ARGS} \
+  --trait1-file "${POI_SUMSTATS}" \
+  --load-params "${T1}.fit.rep${REP}.json" \
+  --out "${T1}.test.rep${REP}"
+
+echo "=== rep ${REP} : univariate test (${T2}) ==="
+${MIXER_PY} test1 ${COMMON_ARGS} \
+  --trait1-file "${ASTHMA_SUMSTATS}" \
+  --load-params "${T2}.fit.rep${REP}.json" \
+  --out "${T2}.test.rep${REP}"
+
+echo "=== rep ${REP} : bivariate test (${T1} vs ${T2}) ==="
+${MIXER_PY} test2 ${COMMON_ARGS} \
+  --trait1-file "${POI_SUMSTATS}" \
+  --trait2-file "${ASTHMA_SUMSTATS}" \
+  --load-params "${T1}_vs_${T2}.fit.rep${REP}.json" \
+  --out "${T1}_vs_${T2}.test.rep${REP}"
+
+echo "Done rep ${REP}."

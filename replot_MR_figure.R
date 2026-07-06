@@ -35,6 +35,17 @@ mr_long <- mr_long %>%
     TRUE ~ tissue
   ))
 
+## Add dementia subtype annotation
+mr_long <- mr_long %>%
+  mutate(
+    dementia_subtype = case_when(
+      gene %in% c("CRY2") ~ "AD",
+      gene %in% c("DOC2A", "HIRIP3", "INO80E", "TAOK2") ~ "LBD",
+      TRUE ~ "Other"
+    )
+  ) %>%
+  filter(dementia_subtype != "Other")
+
 # 2. DEFINE PALETTE
 # Since we have fewer groups now, we can likely use the standard color-blind palette
 # or a standard R palette. 
@@ -104,3 +115,41 @@ p <- ggplot(mr_long, aes(x = OR, y = gene,
 print(p)
 
 ggsave("paper/Figures/MR_forest_plot.jpg", plot = p, width =11, height = 6.5, dpi=600)
+
+mr_long_facet <- mr_long %>%
+  mutate(
+    dementia_subtype = factor(dementia_subtype, levels = c("AD", "LBD")),
+    gene = factor(gene, levels = rev(unique(gene[order(dementia_subtype, gene)])))
+  )
+
+p_facet <- ggplot(mr_long_facet, aes(x = OR, y = gene,
+                                     color = tissue_group, shape = trait)) +
+  geom_point(size = 3, position = position_dodge(width = 0.7)) +
+  geom_errorbarh(aes(xmin = CI_lower, xmax = CI_upper),
+                 height = 0.2, position = position_dodge(width = 0.7)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "black") +
+  facet_grid(dementia_subtype ~ ., scales = "free_y", space = "free_y") +
+  scale_color_manual(values = final_palette) +
+  scale_x_log10() +
+  labs(
+    x = "OR (95% CI)",
+    y = "",
+    color = "Tissue",
+    shape = "Outcome trait"
+  ) +
+  theme_bw(base_size = 14) +
+  theme(
+    legend.position = "bottom",
+    legend.box = "vertical",
+    strip.text.y = element_text(size = 13, face = "bold"),
+    axis.text.y = element_text(size = 12, face = "italic")
+  ) +
+  guides(
+    color = guide_legend(nrow = 3, byrow = TRUE),
+    shape = guide_legend(nrow = 1)
+  )
+
+print(p_facet)
+
+ggsave("paper/Figures/MR_forest_plot_facet.jpg",
+       plot = p_facet, width = 11, height = 6.5, dpi = 600)
